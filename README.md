@@ -43,9 +43,8 @@ macOS requires explicit permission to reset the idle timer, so after installing:
 1. Quit System Settings completely if it is open (Cmd-Q).
 2. Click the TeamsAwake icon in your menu bar.
 3. Choose **Grant Accessibility access…** and approve the prompt.
-4. Click the icon again and choose **Reset idle timer now**. "Working" means
-   Accessibility access is granted and a test event was posted; "Not working"
-   means it is not granted yet.
+4. The warning triangle in the menu bar turns into a bolt. That means access is
+   granted and it is working.
 
 Until you do this the app runs but does nothing, and shows a warning triangle.
 
@@ -84,20 +83,25 @@ Trade-offs, so you can choose knowingly:
 
 | Control | Does |
 |---|---|
-| **Keep me Available** | Master on/off switch |
-| Idle now / Status / Resets | Live diagnostics |
-| **Pause…** | 30 min, 1 h, 2 h, or until 06:00 tomorrow. Resumes by itself; **Resume now** appears while paused. |
-| **Go active after** | 2, 3 or 4 minutes. Teams usually goes Away after about 5. The nudge fires at exactly this idle time. |
-| **Limits & schedule → Stop after no input for** | Never, 30 min, 1 h, 2 h or 4 h (default 1 h). See below. |
-| **Limits & schedule → Active hours** | Always (default), or a weekday or daily window. |
-| **Pause while screen is locked** | On by default, so locking your Mac still shows Away |
-| **Only while Teams app is running** | On by default. Turn it off if you use Teams in a browser tab. See below. |
-| **Hide icon when Teams is closed** | Icon appears and disappears with Teams |
-| **Icon size** | 15, 17 or 19pt |
+| **Keep me Available** | On/off switch |
+| Teams opened / On for | When the Teams app was opened, and how long the switch has been on since TeamsAwake started or you last turned it on |
 | **Open at login** | Registers a login item |
-| **Reset idle timer now** | One-shot test with a pass/fail alert |
+| **Grant Accessibility access…** | Shown only while access is missing |
 
-Icon: filled bolt = active, slashed bolt = paused, warning triangle = needs
+Everything else uses fixed defaults, changed from Terminal if you ever need to
+(then quit and reopen TeamsAwake):
+
+| Setting | Default | Change with `defaults write local.teamsawake …` |
+|---|---|---|
+| Go active after | 170 s (just under 3 min) | `thresholdSeconds -float 110` |
+| Stop after no input for | 60 min (0 = never) | `capMinutes -float 120` |
+| Pause while screen is locked | on | `respectLock -bool false` |
+| Only while Teams app is running | on (turn off for Teams in a browser tab) | `requireTeams -bool false` |
+| Hide icon when Teams is closed | on | `followTeams -bool false` |
+| Icon size | 17 pt | `iconPointSize -float 15` |
+| Active hours | always | see below |
+
+Icon: filled bolt = active, slashed bolt = off, warning triangle = needs
 Accessibility access.
 
 If the icon is hidden and you need the menu, reopen TeamsAwake from
@@ -112,7 +116,7 @@ Dock app named "Microsoft Teams". Teams helper processes are ignored.
 
 A plain browser tab cannot be detected without reading your tab titles, which
 needs Automation permission and which TeamsAwake deliberately does not ask for.
-If you use Teams that way, turn **Only while Teams app is running** off. The icon
+If you use Teams that way, run `defaults write local.teamsawake requireTeams -bool false`. The icon
 then stays visible and nudging no longer depends on Teams being detected. Pair it
 with **Active hours** so it is not running all evening.
 
