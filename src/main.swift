@@ -29,6 +29,11 @@ enum System {
         NSWorkspace.shared.runningApplications.contains(where: isTeams)
     }
 
+    /// When the Teams app was opened (earliest if several Teams windows/apps run).
+    static var teamsOpenedAt: Date? {
+        NSWorkspace.shared.runningApplications.filter(isTeams).compactMap(\.launchDate).min()
+    }
+
     static func isTeams(_ app: NSRunningApplication) -> Bool {
         TeamsMatch.isTeams(bundleID: app.bundleIdentifier, name: app.localizedName,
                            isRegularApp: app.activationPolicy == .regular)
@@ -115,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastAction = "not run yet"
     private var revealUntil: Date?
     private var nudgeCount = 0
+    private var onSince: Date? = Prefs.enabled ? Date() : nil
     private var governor = NudgeGovernor()
     private var trustWatcher = TrustWatcher()
     private var preciseTimer: Timer?
@@ -278,6 +284,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let clock: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "HH:mm:ss"; return f
     }()
+    private static let hm: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "HH:mm"; return f
+    }()
     private static let stamp: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "EEE HH:mm"; return f
     }()
@@ -305,154 +314,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func rebuildMenu() {
         menu.removeAllItems()
 
+        // Other settings keep their saved values; change them with `defaults write` (see README).
         if !System.hasAccessibility {
             let warn = NSMenuItem(title: "⚠  Grant Accessibility access…",
                                   action: #selector(grantAccess), keyEquivalent: "")
             warn.target = self
             menu.addItem(warn)
-            menu.addItem(info("Required — macOS blocks synthetic input without it."))
             menu.addItem(.separator())
         }
 
         menu.addItem(toggleRow())
-
-        if Prefs.isPaused {
+        if Prefs.isPaused {   // a pause set by an older version
             let resume = NSMenuItem(title: "Resume now", action: #selector(resumeNow), keyEquivalent: "")
             resume.target = self
             menu.addItem(resume)
+        }
+        if let opened = System.teamsOpenedAt {
+            let fmt = Calendar.current.isDateInToday(opened) ? Self.hm : Self.stamp
+            menu.addItem(info("Teams opened: \(fmt.string(from: opened))"))
         } else {
-            let pauseItem = NSMenuItem(title: "Pause…", action: nil, keyEquivalent: "")
-            let pauseMenu = NSMenu()
-            for (label, secs) in [("30 minutes", 1800.0), ("1 hour", 3600.0), ("2 hours", 7200.0)] {
-                let it = NSMenuItem(title: label, action: #selector(pauseFor(_:)), keyEquivalent: "")
-                it.target = self; it.representedObject = secs
-                pauseMenu.addItem(it)
-            }
-            let tomorrow = NSMenuItem(title: "Until tomorrow morning (06:00)",
-                                      action: #selector(pauseUntilTomorrow), keyEquivalent: "")
-            tomorrow.target = self
-            pauseMenu.addItem(tomorrow)
-            pauseItem.submenu = pauseMenu
-            menu.addItem(pauseItem)
+            menu.addItem(info("Teams: not running"))
         }
+        menu.addItem(info("On for: " + (onSince.map { Self.duration(since: $0) } ?? "off")))
 
         menu.addItem(.separator())
-        menu.addItem(info(String(format: "Idle now: %.0fs", System.idleSeconds)))
-        menu.addItem(info("Status: \(lastAction)"))
-        menu.addItem(info("Resets this session: \(nudgeCount)"))
-        menu.addItem(info("Teams app: \(System.teamsIsRunning ? "detected" : "not detected")"))
-
-        menu.addItem(.separator())
-
-        // Threshold
-        let threshItem = NSMenuItem(title: "Go active after", action: nil, keyEquivalent: "")
-        let threshMenu = NSMenu()
-        for (label, secs) in [("2 minutes", 110.0), ("3 minutes", 170.0), ("4 minutes", 230.0)] {
-            let it = NSMenuItem(title: label, action: #selector(setThreshold(_:)), keyEquivalent: "")
-            it.target = self
-            it.representedObject = secs
-            it.state = abs(Prefs.thresholdSeconds - secs) < 1 ? .on : .off
-            threshMenu.addItem(it)
-        }
-        threshMenu.addItem(.separator())
-        threshMenu.addItem(info("Teams usually goes Away after ~5 minutes."))
-        threshMenu.addItem(info("Nudges fire at this exact idle time."))
-        threshItem.submenu = threshMenu
-        menu.addItem(threshItem)
-
-        menu.addItem(limitsItem())
-
-        let lock = NSMenuItem(title: "Pause while screen is locked",
-                              action: #selector(toggleRespectLock), keyEquivalent: "")
-        lock.target = self; lock.state = Prefs.respectLock ? .on : .off
-        menu.addItem(lock)
-
-        let needTeams = NSMenuItem(title: "Only while Teams app is running",
-                                   action: #selector(toggleRequireTeams), keyEquivalent: "")
-        needTeams.target = self; needTeams.state = Prefs.requireTeams ? .on : .off
-        menu.addItem(needTeams)
-
-        let sizeItem = NSMenuItem(title: "Icon size", action: nil, keyEquivalent: "")
-        let sizeMenu = NSMenu()
-        for (label, pt) in [("Standard", 15.0), ("Larger", 17.0), ("Largest", 19.0)] {
-            let it = NSMenuItem(title: label, action: #selector(setIconSize(_:)), keyEquivalent: "")
-            it.target = self
-            it.representedObject = pt
-            it.state = abs(Prefs.iconPointSize - pt) < 0.5 ? .on : .off
-            sizeMenu.addItem(it)
-        }
-        sizeItem.submenu = sizeMenu
-        menu.addItem(sizeItem)
-
-        let follow = NSMenuItem(title: "Hide icon when Teams is closed",
-                                action: #selector(toggleFollowTeams), keyEquivalent: "")
-        follow.target = self; follow.state = Prefs.followTeams ? .on : .off
-        menu.addItem(follow)
-
         let login = NSMenuItem(title: "Open at login",
                                action: #selector(toggleLoginItem), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
 
-        menu.addItem(.separator())
-        let now = NSMenuItem(title: "Reset idle timer now",
-                             action: #selector(nudgeNow), keyEquivalent: "")
-        now.target = self
-        menu.addItem(now)
-
         let quit = NSMenuItem(title: "Quit TeamsAwake",
                               action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
-    }
-
-    /// Limits that stop the app from keeping the Mac awake forever.
-    private func limitsItem() -> NSMenuItem {
-        let item = NSMenuItem(title: "Limits & schedule", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-
-        let capItem = NSMenuItem(title: "Stop after no input for", action: nil, keyEquivalent: "")
-        let capMenu = NSMenu()
-        for (label, mins) in [("Never", 0.0), ("30 minutes", 30.0), ("1 hour", 60.0),
-                              ("2 hours", 120.0), ("4 hours", 240.0)] {
-            let it = NSMenuItem(title: label, action: #selector(setCap(_:)), keyEquivalent: "")
-            it.target = self; it.representedObject = mins
-            it.state = abs(Prefs.capMinutes - mins) < 0.5 ? .on : .off
-            capMenu.addItem(it)
-        }
-        capMenu.addItem(.separator())
-        capMenu.addItem(info("Past this, your Mac may sleep or lock normally."))
-        capItem.submenu = capMenu
-        sub.addItem(capItem)
-
-        let hoursItem = NSMenuItem(title: "Active hours", action: nil, keyEquivalent: "")
-        let hoursMenu = NSMenu()
-        // [enabled, start minute, end minute, weekdays only]
-        let presets: [(String, [Int])] = [
-            ("Always", [0, 0, 0, 0]),
-            ("Weekdays 08:30–18:00", [1, 510, 1080, 1]),
-            ("Weekdays 09:00–17:00", [1, 540, 1020, 1]),
-            ("Every day 08:00–22:00", [1, 480, 1320, 0]),
-        ]
-        for (label, v) in presets {
-            let it = NSMenuItem(title: label, action: #selector(setActiveHours(_:)), keyEquivalent: "")
-            it.target = self; it.representedObject = v
-            let on: Bool
-            if v[0] == 0 { on = !Prefs.activeHoursEnabled }
-            else {
-                on = Prefs.activeHoursEnabled && Prefs.activeStart == v[1]
-                    && Prefs.activeEnd == v[2] && Prefs.activeWeekdaysOnly == (v[3] == 1)
-            }
-            it.state = on ? .on : .off
-            hoursMenu.addItem(it)
-        }
-        hoursMenu.addItem(.separator())
-        hoursMenu.addItem(info("Other hours: see the README."))
-        hoursItem.submenu = hoursMenu
-        sub.addItem(hoursItem)
-
-        item.submenu = sub
-        return item
     }
 
     /// A real on/off switch at the top of the menu.
@@ -475,8 +369,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+    private static func duration(since start: Date) -> String {
+        let f = DateComponentsFormatter()
+        f.allowedUnits = [.hour, .minute]; f.unitsStyle = .abbreviated
+        return f.string(from: start, to: Date()) ?? "-"
+    }
+
     @objc private func switchFlipped(_ sender: NSSwitch) {
         Prefs.enabled = (sender.state == .on)
+        onSince = Prefs.enabled ? Date() : nil
         refreshIcon()
         tick()
         menu.cancelTracking()
@@ -490,49 +391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: actions
 
-    @objc private func toggleRespectLock()  { Prefs.respectLock.toggle() }
-
-    @objc private func pauseFor(_ sender: NSMenuItem) {
-        guard let secs = sender.representedObject as? Double else { return }
-        Prefs.pausedUntil = Date().timeIntervalSince1970 + secs
-        tick()
-    }
-    @objc private func pauseUntilTomorrow() {
-        let next = Calendar.current.nextDate(after: Date(),
-                                             matching: DateComponents(hour: 6, minute: 0),
-                                             matchingPolicy: .nextTime)
-            ?? Date().addingTimeInterval(8 * 3600)
-        Prefs.pausedUntil = next.timeIntervalSince1970
-        tick()
-    }
     @objc private func resumeNow() { Prefs.pausedUntil = 0; tick() }
-
-    @objc private func setCap(_ sender: NSMenuItem) {
-        if let m = sender.representedObject as? Double { Prefs.capMinutes = m; tick() }
-    }
-    @objc private func setActiveHours(_ sender: NSMenuItem) {
-        guard let v = sender.representedObject as? [Int], v.count == 4 else { return }
-        Prefs.activeHoursEnabled = (v[0] == 1)
-        if v[0] == 1 {
-            Prefs.activeStart = v[1]; Prefs.activeEnd = v[2]
-            Prefs.activeWeekdaysOnly = (v[3] == 1)
-        }
-        tick()
-    }
-    @objc private func toggleFollowTeams()  { Prefs.followTeams.toggle(); tick() }
-
-    @objc private func toggleRequireTeams() { Prefs.requireTeams.toggle() }
-
-    @objc private func setThreshold(_ sender: NSMenuItem) {
-        if let s = sender.representedObject as? Double { Prefs.thresholdSeconds = s; tick() }
-    }
-
-    @objc private func setIconSize(_ sender: NSMenuItem) {
-        if let pt = sender.representedObject as? Double {
-            Prefs.iconPointSize = pt
-            refreshIcon()
-        }
-    }
 
     @objc private func grantAccess() {
         // Triggers the system prompt, then opens the settings pane.
@@ -540,26 +399,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         System.openAccessibilitySettings()
     }
 
-    @objc private func nudgeNow() {
-        // Do NOT infer success from idle time. Choosing this menu item is itself
-        // input, so idle is ~0 whether or not the nudge works. The real
-        // precondition is Accessibility trust, so test that directly.
-        let a = NSAlert()
-        if !System.hasAccessibility {
-            a.messageText = "Not working"
-            a.informativeText = "TeamsAwake does not have Accessibility access, so macOS will discard its input events.\n\nGrant it in System Settings → Privacy & Security → Accessibility, then try again."
-            a.alertStyle = .warning
-        } else if System.resetIdleTimer() {
-            a.messageText = "Working"
-            a.informativeText = "Accessibility access is granted and a test event was posted."
-        } else {
-            a.messageText = "Could not post the event"
-            a.informativeText = "Accessibility access is granted, but macOS refused to create the input event."
-            a.alertStyle = .warning
-        }
-        a.addButton(withTitle: "OK")
-        a.runModal()
-    }
 
     @objc private func toggleLoginItem() {
         do {

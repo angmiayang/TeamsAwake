@@ -74,8 +74,7 @@ does nothing, and its menu bar icon shows a warning triangle.
   1. Quit System Settings completely if it is open (Cmd-Q).
   2. Click the TeamsAwake icon in your menu bar.
   3. Choose "Grant Accessibility access..." and approve the prompt.
-  4. Click the icon again and choose "Reset idle timer now".
-     It should say "Working".
+  4. The warning triangle turns into a bolt: it is working.
 
 Opening the settings pane for you now.
 ------------------------------------------------------------------
